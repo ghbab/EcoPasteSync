@@ -202,6 +202,28 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # 应用内版本由 package.json 的 version + ecopasteRelease 组成。
+      # 这里按 tag 自动写入，避免发布时忘记同步导致界面显示旧版本号。
+      - name: Sync app version from tag
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          tag_name="${{ needs.release-metadata.outputs.tag_name }}"
+          version="${tag_name#v}"
+          version="${version%%-debug.*}"
+
+          node -e '
+            const fs = require("node:fs");
+            const parts = process.argv[1].split(".");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            pkg.version = parts.slice(0, 3).join(".");
+            pkg.ecopasteRelease = Number(parts[3]);
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+          ' "${version}"
+
+          echo "App version synced from ${tag_name}"
+
       - name: Generate Tauri icons
         run: pnpm build:icon
         env:
@@ -296,6 +318,33 @@ jobs:
           else
             pnpm tauri build --target ${{ matrix.target }} --bundles app,dmg
           fi
+
+      # Tauri 只接受三段 semver，exe 文件属性默认写成 x.y.z.0。
+      # 这里用 rcedit 把四段发布号写入 FileVersion / ProductVersion，与 tag 保持一致。
+      - name: Patch Windows exe version
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          TAG_NAME: ${{ needs.release-metadata.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+
+          version="${TAG_NAME#v}"
+          version="${version%%-debug.*}"
+
+          curl -fsSL -o rcedit.exe "https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe"
+
+          exe="src-tauri/target/${{ matrix.target }}/release/EcoPasteSync.exe"
+          if [[ ! -f "${exe}" ]]; then
+            exe="src-tauri/target/${{ matrix.target }}/release/EcoPaste.exe"
+          fi
+          if [[ ! -f "${exe}" ]]; then
+            echo "::error::Portable exe not found for version patch."
+            exit 1
+          fi
+
+          ./rcedit.exe "${exe}" --set-file-version "${version}" --set-product-version "${version}"
+          echo "Patched exe version to ${version}"
 
       # 统一产物命名：EcoPasteSync_<tag>_<平台>_<架构>.<类型>
       # 例如 EcoPasteSync_v1.1.0.1-debug.12_windows_x64.zip。
