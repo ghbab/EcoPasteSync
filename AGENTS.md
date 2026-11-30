@@ -14,6 +14,25 @@ EcoPaste 是跨平台剪贴板管理器，采用 Rust-First 的 Tauri 架构。
 - **尊重 dirty worktree**：不要回滚或覆盖非本轮改动；需要动到已修改文件时先读清楚。
 - **提交与推送分支策略**：需要推送代码且当前分支是 `master` 时，自动新建工作分支，在新分支提交并推送；当前分支不是 `master` 时，先询问用户是在当前分支提交并推送，还是新建分支后提交并推送。
 
+## 版本号与发布
+
+- 版本号格式：`v<上游三段>.<项目发布号>`，例如 `v1.1.0.2`。前三段跟随上游项目版本，第四段是 EcoPasteSync 的项目发布号。
+- 项目发布号单调递增，不随上游版本号增加而归零。
+- 调试构建格式：`v<版本>-debug.<构建号>`，例如 `v1.1.0.2-debug.1`。构建号递增，任意版本段变化后从 1 重新计数。调试 tag 只用于验证打包，不要求 CHANGELOG 段落，Release 标记为 prerelease。
+- 应用内版本由 `package.json` 的 `version`（三段）与 `ecopasteRelease`（第四段）拼接，界面显示为 `vX.Y.Z.N`，见 `src/constants/app.ts`。
+- Cargo 与 Tauri 只接受三段 semver：
+  - `package.json` 的 `version`、`src-tauri/Cargo.toml` 的 `version` 保持三段，与上游一致。
+  - `src-tauri/tauri.conf.json` 的 `version` 引用 `../package.json`，不要改写成四段。
+  - 严禁把四段版本写入上述文件，否则构建失败。
+- Windows exe 文件属性版本（FileVersion/ProductVersion）由 CI 使用 rcedit 写入 tag 的四段版本（调试构建取四段主号），不要依赖 Tauri 自动生成。
+- 正式版本发布步骤：
+  1. 在 `CHANGELOG.md` 与 `CHANGELOG.zh-CN.md` 添加 `## [X.Y.Z.N](compare 链接) (YYYY-MM-DD)` 段落，中英文内容一一对应。
+  2. 递增 `package.json` 的 `ecopasteRelease`；上游版本变动时同步 `version` 与 `src-tauri/Cargo.toml`。
+  3. 提交后创建 `vX.Y.Z.N` tag 并推送，触发 Release CI；CI 会按 tag 自动同步 `package.json` 版本并写入 exe 文件版本。
+  4. CI 生成 draft Release，核对产物后转为正式发布。
+- 已发布版本号不可复用；仅当同一版本产物存在打包缺陷且代码内容未变时，才允许删除该 Release 与 tag 后以同版本号重发。
+- 发布前必须确认：应用内显示版本与 tag 一致，Windows exe 文件属性版本与 tag 一致。
+
 ## 技术栈
 
 | 维度 | 选型                                            |
