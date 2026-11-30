@@ -29,7 +29,7 @@ EcoPaste 是跨平台剪贴板管理器，采用 Rust-First 的 Tauri 架构。
   1. 在 `CHANGELOG.md` 与 `CHANGELOG.zh-CN.md` 添加 `## [X.Y.Z.N](compare 链接) (YYYY-MM-DD)` 段落，中英文内容一一对应。
   2. 递增 `package.json` 的 `ecopasteRelease`；上游版本变动时同步 `version` 与 `src-tauri/Cargo.toml`。
   3. 提交后创建 `vX.Y.Z.N` tag 并推送，触发 Release CI；CI 会按 tag 自动同步 `package.json` 版本并写入 exe 文件版本。
-  4. CI 生成 draft Release，核对产物后转为正式发布。
+  4. CI 先生成 draft Release 并上传产物；tag 提交已进入 master 的正式版本会在所有平台构建成功后自动公开，工作分支（trae-xxx）打的 tag 保持 draft 待人工核对，调试 tag 始终为 draft + prerelease。
 - 已发布版本号不可复用；仅当同一版本产物存在打包缺陷且代码内容未变时，才允许删除该 Release 与 tag 后以同版本号重发。
 - 发布前必须确认：应用内显示版本与 tag 一致，Windows exe 文件属性版本与 tag 一致。
 

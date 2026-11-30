@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       prerelease: ${{ steps.release.outputs.prerelease }}
+      publish: ${{ steps.release.outputs.publish }}
       release_id: ${{ steps.release.outputs.release_id }}
       tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
@@ -134,6 +135,14 @@ jobs:
             prerelease=true
           fi
 
+          # 正式版本只有在 tag 已进入 master 时才自动公开；工作分支打的 tag 保持 draft。
+          # 调试 tag 一律保持 draft + prerelease，仅用于验证打包。
+          git fetch --force origin master:refs/remotes/origin/master
+          publish=false
+          if [[ "${debug}" == "false" ]] && git merge-base --is-ancestor HEAD refs/remotes/origin/master; then
+            publish=true
+          fi
+
           title="${tag_name}"
           if gh release view "${tag_name}" >/dev/null 2>&1; then
             if [[ "${prerelease}" == "true" ]]; then
@@ -153,6 +162,7 @@ jobs:
 
           {
             echo "prerelease=${prerelease}"
+            echo "publish=${publish}"
             echo "release_id=${release_id}"
             echo "tag_name=${tag_name}"
           } >> "${GITHUB_OUTPUT}"
@@ -406,3 +416,20 @@ jobs:
 
           echo "Uploading ${assets[*]} to release ${tag_name}"
           gh release upload "${tag_name}" "${assets[@]}" --clobber
+
+  publish-release:
+    name: Publish Release
+    needs: [release-metadata, build-app]
+    if: needs.release-metadata.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # 所有平台产物上传完成后再公开，避免构建失败留下空的公开 Release。
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release edit "${{ needs.release-metadata.outputs.tag_name }}" --draft=false
