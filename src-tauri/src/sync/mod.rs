@@ -1378,7 +1378,17 @@ pub async fn ingest_remote_item(
         sub_kind: dto.sub_kind.as_deref().map(parse_sub_kind_tag),
         group_id: None,
         source_app_id: None,
-        content_hash: items::content_hash(kind, &content),
+        content_hash: match kind {
+            // files 采用发送方哈希（含 path+size+mtime 指纹）：接收端本地没有源文件，
+            // 无法重算同一指纹，否则修改后的文件会命中旧条目并沿用旧清单。
+            ClipboardKind::Files => dto
+                .content_hash
+                .clone()
+                .unwrap_or_else(|| items::content_hash(kind, &content)),
+            // 其它类型仍按本地内容重算：image 的落盘文件名与发送方不同，
+            // 采用发送方哈希会破坏本地写回抑制。
+            _ => items::content_hash(kind, &content),
+        },
         content,
         search_text: dto.search_text.clone(),
         summary: dto.summary.clone(),
@@ -2076,6 +2086,8 @@ pub(crate) fn item_to_dto(
         kind: kind_tag(item.kind).to_owned(),
         sub_kind: item.sub_kind.map(sub_kind_tag).map(str::to_owned),
         content: item.content.clone(),
+        // 携带发送方去重哈希：files 条目含 path+size+mtime 指纹，接收端没有源文件无法本地重算。
+        content_hash: Some(item.content_hash.clone()),
         search_text: item.search_text.clone(),
         summary: item.summary.clone(),
         file_types: item.file_types.clone(),

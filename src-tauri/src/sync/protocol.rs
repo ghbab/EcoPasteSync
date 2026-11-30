@@ -211,6 +211,10 @@ pub struct SyncClipboardItemDto {
     pub kind: String,
     pub sub_kind: Option<String>,
     pub content: String,
+    /// 发送方计算的条目去重哈希（files 条目含 path+size+mtime 指纹）。
+    /// 旧版本对端可能缺失；接收方在缺失时按本地内容重算。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
     pub search_text: Option<String>,
     pub summary: Option<String>,
     pub file_types: Option<String>,

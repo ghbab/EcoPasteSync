@@ -68,6 +68,134 @@ fn files_to_content(files: &[String]) -> String {
     files.join("\n")
 }
 
+/// 文件指纹遍历的条目上限：避免超大目录在每次复制时被完整扫描而拖慢监听。
+const FINGERPRINT_ENTRY_LIMIT: usize = 4096;
+/// 目录递归深度上限：与同步采集侧保持一致，防止异常目录结构导致耗时不可控。
+const FINGERPRINT_DEPTH_LIMIT: usize = 32;
+
+/// 计算 files 条目的去重哈希：在路径之外纳入每个文件（目录递归展开）的 size 与 mtime。
+///
+/// 只按路径哈希会让「修改文件后再次复制」命中旧条目，对端因此只收到置顶通知，
+/// 粘贴时仍按旧清单校验文件哈希而失败。纳入 size/mtime 后内容变化会生成新条目，
+/// 完整推送新的文件清单，粘贴校验可通过。
+pub(crate) fn files_content_hash(content: &str) -> String {
+    let mut fingerprint = String::new();
+    let mut remaining = FINGERPRINT_ENTRY_LIMIT;
+
+    for path in content.split('\n') {
+        if path.is_empty() {
+            continue;
+        }
+
+        // 每条路径独占一行，字段间用 NUL 分隔，避免路径或名称中的分隔符造成歧义。
+        fingerprint.push_str(path);
+        fingerprint.push('\0');
+        append_path_fingerprint(
+            std::path::Path::new(path),
+            &mut fingerprint,
+            0,
+            &mut remaining,
+        );
+        fingerprint.push('\n');
+    }
+
+    content_hash(ClipboardKind::Files, &fingerprint)
+}
+
+/// 把单个路径的类型、大小、修改时间追加到指纹串；目录递归展开子项。
+/// 读取失败（文件已删除、权限不足）时记录为 missing，保证结果稳定且仍参与去重。
+fn append_path_fingerprint(
+    path: &std::path::Path,
+    out: &mut String,
+    depth: usize,
+    remaining: &mut usize,
+) {
+    // 使用 symlink_metadata 不跟随链接，避免符号链接形成环。
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(_) => {
+            out.push_str("missing");
+            return;
+        }
+    };
+
+    if meta.is_dir() {
+        out.push_str("d");
+    } else {
+        out.push_str("f");
+    }
+    out.push('\0');
+    out.push_str(meta.len().to_string().as_str());
+    out.push('\0');
+    out.push_str(modified_nanos(&meta).to_string().as_str());
+
+    if !meta.is_dir() || depth >= FINGERPRINT_DEPTH_LIMIT {
+        return;
+    }
+
+    out.push('\0');
+    append_dir_children(path, out, depth, remaining);
+}
+
+/// 目录子项按名称排序后递归追加，保证同一目录在多次复制时得到稳定指纹。
+fn append_dir_children(
+    dir: &std::path::Path,
+    out: &mut String,
+    depth: usize,
+    remaining: &mut usize,
+) {
+    let reader = match std::fs::read_dir(dir) {
+        Ok(reader) => reader,
+        Err(_) => {
+            out.push_str("unreadable");
+            return;
+        }
+    };
+
+    let mut children: Vec<(String, std::path::PathBuf)> = Vec::new();
+    for entry in reader {
+        if *remaining == 0 {
+            break;
+        }
+
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => continue,
+        };
+        children.push((
+            entry.file_name().to_string_lossy().into_owned(),
+            entry.path(),
+        ));
+    }
+    children.sort();
+
+    for child in children {
+        if *remaining == 0 {
+            out.push_str("|truncated");
+            return;
+        }
+        *remaining -= 1;
+
+        out.push('\n');
+        out.push_str(child.0.as_str());
+        out.push('\0');
+        append_path_fingerprint(child.1.as_path(), out, depth + 1, remaining);
+    }
+}
+
+/// 读取文件修改时间（Unix 纪元起的纳秒数）；不可用时返回 0。
+fn modified_nanos(meta: &std::fs::Metadata) -> u128 {
+    let modified = match meta.modified() {
+        Ok(modified) => modified,
+        Err(_) => return 0,
+    };
+    let elapsed = match modified.duration_since(std::time::UNIX_EPOCH) {
+        Ok(elapsed) => elapsed,
+        Err(_) => return 0,
+    };
+    elapsed.as_nanos()
+}
+
 /// 文本载荷 → 草稿。优先级来自用户配置：
 /// - html：`content` = HTML 源（`get_html()` 原文，前端 DOMPurify 后渲染），`sub_kind` = Html；
 /// - rtf：`content` = RTF 源（`get_rich_text()` 原文），`sub_kind` = Rtf；
@@ -300,9 +428,16 @@ pub fn build_item_with_settings(
     }
 
     let now = Utc::now();
+    // files 条目：去重指纹纳入每个路径的大小与修改时间，内容变化后重新复制会生成新条目，
+    // 从而完整推送新的文件清单；其它类型沿用纯内容哈希。
+    let item_hash = match draft.kind {
+        ClipboardKind::Files => files_content_hash(&draft.content),
+        _ => content_hash(draft.kind, &draft.content),
+    };
+
     Ok(Some(ClipboardItem {
         id: uuid::Uuid::new_v4().to_string(),
-        content_hash: content_hash(draft.kind, &draft.content),
+        content_hash: item_hash,
         kind: draft.kind,
         sub_kind: draft.sub_kind,
         group_id: None,
@@ -740,10 +875,43 @@ mod tests {
         let item = build_item(&s, &payload).unwrap().unwrap();
         assert_eq!(item.kind, ClipboardKind::Files);
         assert_eq!(item.content, "/a/b.txt\n/c/d");
-        assert_eq!(
-            item.content_hash,
-            content_hash(ClipboardKind::Files, "/a/b.txt\n/c/d")
-        );
+        assert_eq!(item.content_hash, files_content_hash("/a/b.txt\n/c/d"));
+    }
+
+    // 同路径文件修改后重新复制：size/mtime 变化必须生成不同指纹，避免命中旧条目。
+    #[test]
+    fn files_hash_includes_size_and_mtime() {
+        let (dir, s) = store();
+        let file_path = dir.path().join("sample.txt");
+        std::fs::write(&file_path, "first").unwrap();
+        let content = file_path.to_string_lossy().into_owned();
+
+        let payload = ClipboardPayload::Files(vec![content.clone()]);
+        let first = build_item(&s, &payload).unwrap().unwrap();
+
+        std::fs::write(&file_path, "second version").unwrap();
+        let second = build_item(&s, &payload).unwrap().unwrap();
+
+        assert_eq!(first.content, second.content);
+        assert_ne!(first.content_hash, second.content_hash);
+    }
+
+    // 目录条目需要递归纳入子文件状态，否则目录内文件修改后仍会命中旧条目。
+    #[test]
+    fn files_hash_tracks_directory_children() {
+        let (dir, _s) = store();
+        let child_dir = dir.path().join("folder");
+        std::fs::create_dir(&child_dir).unwrap();
+        let nested = child_dir.join("nested.txt");
+        std::fs::write(&nested, "a").unwrap();
+
+        let content = child_dir.to_string_lossy().into_owned();
+        let first = files_content_hash(&content);
+
+        std::fs::write(&nested, "a much longer content").unwrap();
+        let second = files_content_hash(&content);
+
+        assert_ne!(first, second);
     }
 
     #[test]

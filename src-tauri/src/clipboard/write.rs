@@ -8,7 +8,8 @@
 //! 哈希必须与 [`crate::clipboard::ingest::build_item`] 在 watcher 路径上将算出的哈希一致：
 //! - text / html / rtf：watcher 拿到的 plain/html/rtf 经 `draft_from_text` 后 `content` 即我们写入的串，
 //!   `content_hash(Text, written)` 自然匹配；
-//! - files：watcher 把路径列表用 `\n` 连接后哈希，与我们 `item.content` 一致；
+//! - files：watcher 入库时对路径列表计算带 size/mtime 指纹的哈希，
+//!   写回侧必须复用 [`crate::clipboard::ingest::files_content_hash`]，两边算法保持一致。
 //! - image：watcher 把 PNG 字节再 sha256 → 文件名 → 哈希。前提是 OS pasteboard 不改像素，
 //!   且 clipboard-rs 的 PNG 重新编码确定。绝大多数复制路径满足，极端情况可能漏抑制一次（最多多入一条新行）。
 //!
@@ -125,7 +126,8 @@ fn write_files(ctx: &ClipboardContext, guard: &WritebackGuard, item: &ClipboardI
 
     // 必须按「实际写入的路径」重算哈希：粘贴前条目 content 可能已被替换，
     // 沿用入库时的 content_hash 会让抑制失效，OS 监听会把这次写入当成新内容再入一条。
-    guard.suppress(content_hash(ClipboardKind::Files, &item.content));
+    // files 指纹包含路径的大小与修改时间，需与 watcher 入库时的算法保持一致。
+    guard.suppress(super::ingest::files_content_hash(&item.content));
     ctx.set_files(paths).map_err(clip_err)?;
     Ok(())
 }
