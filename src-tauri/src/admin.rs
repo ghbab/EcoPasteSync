@@ -235,21 +235,31 @@ fn create_scheduled_task() -> Result<()> {
     use std::process::Command;
 
     let exe = std::env::current_exe().context("failed to resolve current executable")?;
-    let action = scheduled_task_action(&exe);
 
-    let _ = Command::new("schtasks")
-        .args(["/Delete", "/TN", TASK_NAME, "/F"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
+    // 任务仅作为「免 UAC 提升启动」的载体：不设置触发器，由登录后的普通进程通过
+    // `schtasks /Run` 按需触发。此前用 `schtasks /SC ONCE /ST 00:00` 创建任务，
+    // 当天 00:00 已过时会直接创建失败（且 /SD 日期格式受系统区域影响），
+    // 任务缺失后每次开机只能回退到 UAC 提权，表现为反复弹窗。
+    // PowerShell 单引号字符串中，路径里的单引号需要写成两个单引号。
+    let exe_literal = exe.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$action = New-ScheduledTaskAction -Execute '{exe_literal}' -Argument '{ADMIN_RESTARTED_ARG}'; \
+         $principal = New-ScheduledTaskPrincipal -UserId \"$env:USERDOMAIN\\$env:USERNAME\" -LogonType Interactive -RunLevel Highest; \
+         Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $action -Principal $principal -Force | Out-Null"
+    );
 
-    let output = Command::new("schtasks")
+    let output = Command::new("powershell.exe")
         .args([
-            "/Create", "/TN", TASK_NAME, "/TR", &action, "/SC", "ONCE", "/ST", "00:00", "/RL",
-            "HIGHEST", "/F",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .context("failed to create administrator launch task")?;
+        .context("failed to run PowerShell to register administrator launch task")?;
 
     if output.status.success() {
         return Ok(());
@@ -257,7 +267,7 @@ fn create_scheduled_task() -> Result<()> {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     Err(AppError::Other(anyhow::anyhow!(
-        "failed to create administrator launch task: {stderr}"
+        "failed to register administrator launch task: {stderr}"
     )))
 }
 
@@ -379,15 +389,6 @@ fn early_data_dir(bootstrap: &Path) -> Result<PathBuf> {
     }
 
     Ok(manifest.data_dir)
-}
-
-#[cfg(target_os = "windows")]
-fn scheduled_task_action(exe: &Path) -> String {
-    format!(
-        "{} {}",
-        windows_args::quote_arg(exe.to_string_lossy()),
-        windows_args::quote_arg(ADMIN_RESTARTED_ARG)
-    )
 }
 
 #[cfg(target_os = "windows")]
