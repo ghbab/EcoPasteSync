@@ -120,9 +120,9 @@ fn append_path_fingerprint(
     };
 
     if meta.is_dir() {
-        out.push_str("d");
+        out.push('d');
     } else {
-        out.push_str("f");
+        out.push('f');
     }
     out.push('\0');
     out.push_str(meta.len().to_string().as_str());
